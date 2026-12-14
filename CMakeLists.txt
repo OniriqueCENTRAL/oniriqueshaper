@@ -50,6 +50,13 @@ endif()
 
 option(SHAPER_COPY_AFTER_BUILD "Installer le plugin après la compilation" OFF)
 
+# AAX (Pro Tools) : seulement si on le demande (cmake -DONIRIQUE_AAX=ON), avec le SDK AAX embarqué par JUCE.
+# Pro Tools n'ouvre le .aaxplugin qu'une fois signé avec les outils PACE.
+option(ONIRIQUE_AAX "Compiler aussi le format AAX" OFF)
+if(ONIRIQUE_AAX)
+    list(APPEND SHAPER_FORMATS AAX)
+endif()
+
 juce_add_plugin(OniriqueShaper
     COMPANY_NAME "Onirique"
     BUNDLE_ID "com.onirique.shaper"
