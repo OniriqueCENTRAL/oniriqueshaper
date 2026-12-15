@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
 
+# Mac : binaire universel par défaut (-DCMAKE_OSX_ARCHITECTURES=arm64 pour compiler plus vite en dev) et version
+# minimale de macOS. À définir avant project() : après, project() a déjà rempli ces variables et le set() est ignoré.
+set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+
 project(OniriqueShaper VERSION 1.0.2 LANGUAGES C CXX)
 
 # Windows : le runtime C++ À L'INTÉRIEUR du plugin (/MT). Sinon le plugin utilise le MSVCP140.dll déjà chargé par le
@@ -8,12 +13,6 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-if(APPLE)
-    # Binaire universel par défaut ; -DCMAKE_OSX_ARCHITECTURES=arm64 pour compiler plus vite en dev.
-    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
-endif()
 
 # JUCE : à côté de ce fichier, sinon la copie de ResoBox.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
