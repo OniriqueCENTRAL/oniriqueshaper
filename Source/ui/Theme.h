@@ -1,6 +1,7 @@
-// Onirique Shaper — shared look, matching the Onirique identity
+// Onirique — the shared look of the range
 #pragma once
 #include "../../License/OniriqueTheme.h"
+#include "OniriqueSobre.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -25,32 +26,11 @@ inline const Colour line    { 0x21ffd2d6 };
 /** A text written in the sources with its accents (the sources are UTF-8). */
 inline juce::String fr (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
-inline juce::Font displayFont (float height, bool heavy = true)
-{
-    // Named outright: the "default sans-serif" placeholder does not survive
-    // being put in FontOptions, and what comes out the other end is a serif.
-   #if JUCE_WINDOWS
-    const juce::String family ("Segoe UI");
-   #elif JUCE_MAC
-    const juce::String family ("Helvetica Neue");
-   #else
-    const juce::String family ("DejaVu Sans");
-   #endif
-
-    return juce::Font (juce::FontOptions (family, height, heavy ? juce::Font::bold : juce::Font::plain));
-}
-
-/** The wide, heavy capitals used for every control name across the range. */
-inline juce::Font capsFont (float height)
-{
-    return displayFont (height).withExtraKerningFactor (0.14f);
-}
-
-inline juce::Font monoFont (float height)
-{
-    return juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), height,
-                                          juce::Font::plain));
-}
+// Hanken Grotesk for words, JetBrains Mono for numbers; the size is that of
+// the body of the type.
+inline juce::Font displayFont (float height, bool = true) { return onirique::sobre::text (height); }
+inline juce::Font capsFont (float height)                 { return onirique::sobre::text (juce::jmax (11.0f, height * 1.1f)); }
+inline juce::Font monoFont (float height)                 { return onirique::sobre::mono (juce::jmax (11.0f, height)); }
 
 /** The ember-arc knob and segmented controls used across the range. */
 class OniriqueLookAndFeel final : public juce::LookAndFeel_V4
@@ -88,14 +68,14 @@ public:
     int getPopupMenuBorderSizeWithOptions (const juce::PopupMenu::Options&) override;
     int getMenuWindowFlags() override;
 
-    // The description of a control, shown once the pointer has rested on it.
-    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> screenPos,
-                                           juce::Rectangle<int> parentArea) override;
-    void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
-
     /** A label carrying the "pill" property is drawn as the value readout that
         sits under every knob of the range: a dark capsule with its LED. */
     void drawLabel (juce::Graphics&, juce::Label&) override;
+
+    // The short description that appears when the pointer rests on a control.
+    juce::Rectangle<int> getTooltipBounds (const juce::String& text, juce::Point<int> screenPos,
+                                           juce::Rectangle<int> parentArea) override;
+    void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
 };
 
 } // namespace onirique::theme

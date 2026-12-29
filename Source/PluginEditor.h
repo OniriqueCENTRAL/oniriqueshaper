@@ -1,109 +1,58 @@
 // Onirique Shaper — l'interface
 #pragma once
 
-#include "../License/OniriqueThemeButton.h"
 #include "License/LicenseOverlay.h"
 #include "PluginProcessor.h"
+#include "ui/OniriqueBar.h"
+#include "ui/OniriqueFacade.h"
 #include "ui/ShaperDisplay.h"
-#include "ui/Controls.h"
 #include "ui/Theme.h"
-#include "ui/OniriqueDA.h"
 
 namespace onirique
 {
 
-/** Les paramètres de spiff, ni plus ni moins, avec l'allure ONIRIQUE.
+/** La façade de Shaper, dessinée sur 1290 points et mise à l'échelle d'un bloc avec la fenêtre.
 
-    L'en-tête : les presets, la licence, DELTA, BYPASS. Une seule colonne : CUT ou BOOST,
-    DEPTH, puis SENSITIVITY, DECAY, SHARPNESS et DECAY LF/HF. L'écran : le spectre, la
-    réduction, et les cinq bandes de la courbe de sensibilité. Le pied, sous l'écran,
-    comme sur ResoBox : MIX, OUT | STEREO, LINK, BAL | WINDOW, PHASE. Resolution et
-    oversample restent dans les presets et l'automation, sans bouton. */
+    La barre commune. À gauche : cut ou boost, delta, DEPTH, puis la détection. L'écran : le spectre, ce qui est
+    coupé ou poussé, et les cinq bandes de la courbe de sensibilité ; dessous, les réglages de celle choisie. Au
+    pied : la sortie, la stéréo, le calcul. Resolution et oversample restent dans les presets et l'automation. */
 class ShaperEditor final : public AudioProcessorEditor,
-                             private Timer
+                           private Timer
 {
 public:
     explicit ShaperEditor (ShaperProcessor&);
     ~ShaperEditor() override;
+
+    static constexpr int kUnits = 1290, kBarHeight = 52, kTotalHeight = 790;
 
     void paint (Graphics&) override;
     void resized() override;
 
     ShaperDisplay& getDisplay() noexcept { return display; }
 
-    /** Le menu des presets transformé en champ où taper le nom du preset à enregistrer (aussi pour les captures). */
-    void showSaveField() { beginSaving(); }
-
-    /** Montre tout de suite, et garde, la description de ce qui est sous un point (pour les captures). */
-    void pinDescription (Point<int> at);
+    /** Relit tout de suite le plugin, comme le ferait le minuteur (pour les captures sans boucle de messages). */
+    void refreshNow() { timerCallback(); display.refreshNow(); }
 
 private:
-    using ButtonAttachment = AudioProcessorValueTreeState::ButtonAttachment;
-    using SliderAttachment = AudioProcessorValueTreeState::SliderAttachment;
-
     void timerCallback() override;
-    void paintHeader (Graphics&, Rectangle<int> header);
-    void paintSection (Graphics&, const String& title, int y, int left, int right);
-    int titleRight() const;
 
-    struct HoverTip final : Component
+    struct Front final : Component
     {
-        void paint (Graphics& g) override { getLookAndFeel().drawTooltip (g, text, getWidth(), getHeight()); }
-        String text;
+        std::function<void (Graphics&)> onPaint;
+        void paint (Graphics& g) override { onPaint (g); }
     };
-
-    struct Described
-    {
-        Component* component;
-        String text;
-    };
-
-    void describe (std::initializer_list<Component*>, const String& text);
-    String descriptionAt (Point<int>) const;
-    void updateHoverTip();
-
-    std::vector<Described> described;
-    HoverTip hoverTip;
-    String restingOn;
-    Point<int> restingAt;
-    uint32 restingSince = 0;
-    bool pinned = false;
 
     ShaperProcessor& processor;
+    theme::OniriqueLookAndFeel look;
+    Front front;
+    nuit::Bar bar;
+
     ShaperDisplay display;
-
-    // L'en-tête : les presets, DELTA, BYPASS.
-    TextButton previousButton { "<" }, nextButton { ">" }, saveButton { "SAVE" };
-    ComboBox presetBox;
-    Label presetNameEditor;
-    std::vector<ShaperProcessor::Preset> presetList;
-    TextButton deltaButton { "DELTA" }, bypassButton { "BYPASS" };
-
-    void refreshPresets();
-    void stepPreset (int direction);
-    void beginSaving();
-
-    // Première colonne : cut ou boost, et la détection.
-    TextButton cutButton { "CUT" }, boostButton { "BOOST" };
-    std::unique_ptr<ParameterAttachment> modeAttachment;
-    Knob depth { "DEPTH" }, sensitivity { "SENSITIVITY" }, decay { "DECAY" }, sharpness { "SHARPNESS" }, decayLfHf { "DECAY LF/HF" };
-
-    // Le pied, comme celui de ResoBox.
-    ValueField mix { "MIX" }, output { "OUT" }, link { "LINK" }, balance { "BAL" };
-    ComboBox stereoBox, windowBox, phaseBox;
-
-    std::vector<std::unique_ptr<ButtonAttachment>> buttonAttachments;
-    std::vector<std::unique_ptr<AudioProcessorValueTreeState::ComboBoxAttachment>> comboAttachments;
-    std::vector<std::unique_ptr<SliderAttachment>> sliderAttachments;
-
-    Image logo;
-
-    // En dernier : détruit en premier, dessiné par-dessus tout.
-    std::unique_ptr<license::Overlay> licenseOverlay;
-
-    onirique::look::ThemeButton themeButton;   // ⋯ : la couleur de l'interface
+    std::unique_ptr<Component> column, band, foot;
     int themeSeen = -1;
-    Image daBackdrop;   // le fond de VOCALBOX, calculé une fois par taille
+
+    TooltipWindow tooltips { this, 1500 };
+    std::unique_ptr<license::Overlay> licenseOverlay;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShaperEditor)
 };

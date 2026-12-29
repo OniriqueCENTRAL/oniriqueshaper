@@ -7,189 +7,302 @@
 namespace onirique
 {
 
-using namespace theme;
-
 namespace
 {
-    OniriqueLookAndFeel& sharedLookAndFeel()
+    using namespace facade;
+    using theme::fr;
+    using ComboAttachment = AudioProcessorValueTreeState::ComboBoxAttachment;
+
+    constexpr float kColumnX = 212.0f, kBandY = 548.0f, kFootY = 714.0f;
+
+    /** Un menu relié à son paramètre, ses choix écrits comme l'hôte les écrit. */
+    std::unique_ptr<ComboAttachment> fill (ComboBox& box, State& state, const String& id)
     {
-        static OniriqueLookAndFeel laf;
-        return laf;
-    }
-
-    constexpr int kHeaderHeight = 56;
-    constexpr int kTitleLeft = 72;
-    constexpr int kColumnWidth = 236;
-    constexpr int kFootHeight = 54;
-    constexpr int kLogoWidth = 44;
-    constexpr int kLogoMargin = 8;
-
-    const Colour violet { 0xff9b8cff };
-
-    Font titleFont (bool heavy) { return displayFont (23.0f, heavy).withExtraKerningFactor (0.09f); }
-
-    Image makeLogo()
-    {
-        const auto sigil = ImageCache::getFromMemory (BinaryData::sigil_png, BinaryData::sigil_pngSize);
-        if (! sigil.isValid())
-            return {};
-
-        const auto width = 2 * kLogoWidth;
-        const auto height = width * sigil.getHeight() / sigil.getWidth();
-        const auto margin = 2 * kLogoMargin;
-
-        Image padded (Image::ARGB, width + 2 * margin, height + 2 * margin, true);
-        {
-            Graphics g (padded);
-            g.setImageResamplingQuality (Graphics::highResamplingQuality);
-            g.drawImage (sigil, Rectangle<int> (margin, margin, width, height).toFloat());
-        }
-
-        Image result (Image::ARGB, padded.getWidth(), padded.getHeight(), true);
-        Graphics g (result);
-        GlowEffect glow;
-        glow.setGlowProperties (7.0f, ember.withAlpha (0.8f));
-        glow.applyEffect (padded, g, 1.0f, 1.0f);
-        return result;
-    }
-}
-
-ShaperEditor::ShaperEditor (ShaperProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), display (p)
-{
-    setLookAndFeel (&sharedLookAndFeel());
-    logo = makeLogo();
-
-    auto& state = processor.state;
-
-    addAndMakeVisible (display);
-
-    // Cut et boost : les deux moitiés d'un même interrupteur. DEPTH suit le mode : cut depth ou boost depth.
-    for (auto* b : { &cutButton, &boostButton })
-        addAndMakeVisible (*b);
-
-    modeAttachment = std::make_unique<ParameterAttachment> (*state.getParameter ("gain mode"), [this] (float value)
-    {
-        const bool boost = value >= 0.5f;
-        cutButton.setToggleState (! boost, dontSendNotification);
-        boostButton.setToggleState (boost, dontSendNotification);
-        depth.attach (processor.state, boost ? "boost depth" : "cut depth");
-        depth.setAccent (boost ? violet : ember);
-    });
-    cutButton.onClick = [this] { modeAttachment->setValueAsCompleteGesture (0.0f); };
-    boostButton.onClick = [this] { modeAttachment->setValueAsCompleteGesture (1.0f); };
-    addAndMakeVisible (depth);
-    depth.setEnds ("0", "10");
-    modeAttachment->sendInitialUpdate();
-
-    const std::pair<Knob*, const char*> knobs[] = {
-        { &sensitivity, "sensitivity" }, { &decay, "decay" }, { &sharpness, "sharpness" }, { &decayLfHf, "decay lf/hf" },
-    };
-
-    for (const auto& [knob, id] : knobs)
-    {
-        knob->attach (state, id);
-        addAndMakeVisible (*knob);
-    }
-
-    decayLfHf.slider.getProperties().set ("bipolar", true);
-
-    // Le pied : la sortie, la stéréo, le calcul.
-    auto choice = [this, &state] (ComboBox& box, const String& id, const String& heading)
-    {
-        box.addSectionHeading (heading);
+        box.clear (dontSendNotification);
         if (auto* parameter = dynamic_cast<AudioParameterChoice*> (state.getParameter (id)))
             for (int i = 0; i < parameter->choices.size(); ++i)
-                box.addItem (parameter->choices[i].toUpperCase(), i + 1);
-        comboAttachments.push_back (std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (state, id, box));
-        addAndMakeVisible (box);
-    };
-    choice (stereoBox, "stereo mode", "STEREO MODE");
-    choice (windowBox, "window length", "WINDOW");
-    choice (phaseBox, "phase mode", "PHASE");
-
-    for (const auto& [field, id] : { std::pair { &mix, "mix" }, { &output, "trim" }, { &link, "stereo link" }, { &balance, "stereo balance" } })
-    {
-        sliderAttachments.push_back (std::make_unique<SliderAttachment> (state, id, *field));
-        addAndMakeVisible (*field);
+                box.addItem (parameter->choices[i], i + 1);
+        return std::make_unique<ComboAttachment> (state, id, box);
     }
 
-    // Les presets.
-    for (auto* b : { &previousButton, &nextButton, &saveButton })
+    //==============================================================================
+    /** Cut ou boost, delta, la quantité, puis la détection. */
+    struct Column final : Component
     {
-        b->getProperties().set ("plain", true);
-        addAndMakeVisible (*b);
-    }
-    previousButton.onClick = [this] { stepPreset (-1); };
-    nextButton.onClick = [this] { stepPreset (1); };
-    saveButton.onClick = [this] { beginSaving(); };
+        explicit Column (ShaperProcessor& p) : processor (p), mode (*p.state.getParameter ("gain mode"), { "Cut", "Boost" })
+        {
+            auto& s = p.state;
+            mode.setTip (fr ("Cut baisse les transitoires, Boost les pousse, seulement aux fréquences qui les composent."));
+            delta.follow (s, "delta");
+            delta.setTip (fr ("Delta : la différence entre le son traité et l'original, pour entendre à quoi Shaper réagit. MIX mélange alors l'original et le delta."));
+            depth.setTip (fr ("Depth : la quantité de traitement, cut et boost ayant chacun la sienne. Shaper ne dépend pas du niveau d'entrée : il agit selon ce réglage où qu'il soit dans la chaîne."));
+            sensitivity.setTip (fr ("Sensitivity : plus haut, plus de transitoires détectées ; plus bas, seulement les plus fortes. Pour l'entendre : DELTA, beaucoup de DEPTH, puis ce réglage."));
+            decay.setTip (fr ("Decay : le temps qu'une coupe ou un boost met à revenir. À 0, seul le tout début de la transitoire est touché ; au-dessus, la queue aussi. Sous 5 : le plus naturel."));
+            sharpness.setTip (fr ("Sharpness : la largeur (le q) de chaque coupe ou boost. Bas : plus naturel sur les percussions ; haut : pour les sons harmoniques et larges, comme le piano."));
+            decayLfHf.setTip (fr ("Decay LF/HF : sous 5, les graves reviennent plus lentement que les aigus ; au-dessus, l'inverse ; à 5, pareil partout."));
+            decayLfHf.slider.getProperties().set ("bipolar", true);
 
-    presetBox.onChange = [this]
-    {
-        const auto index = presetBox.getSelectedId() - 1;
-        if (isPositiveAndBelow (index, (int) presetList.size()))
-            processor.loadPreset (presetList[(size_t) index]);
+            sensitivity.follow (s, "sensitivity");
+            decay.follow (s, "decay");
+            sharpness.follow (s, "sharpness");
+            decayLfHf.follow (s, "decay lf/hf");
+
+            mode.setBounds (18, 74 - 53, 176, 30);
+            delta.setBounds (18, 112 - 53, 176, 30);
+            for (Component* c : std::initializer_list<Component*> { &mode, &delta, &depth, &sensitivity, &decay, &sharpness, &decayLfHf })
+                addAndMakeVisible (c);
+        }
+
+        void place()
+        {
+            depth.place (106.0f, 262.0f - 53.0f, 46.0f, 16.0f);
+            sensitivity.place (60.0f, 470.0f - 53.0f, 24.0f);
+            decay.place (152.0f, 470.0f - 53.0f, 24.0f);
+            sharpness.place (60.0f, 612.0f - 53.0f, 24.0f);
+            decayLfHf.place (152.0f, 612.0f - 53.0f, 24.0f);
+        }
+
+        /** Depth suit le mode : cut depth ou boost depth. */
+        void bind()
+        {
+            if (const auto now = mode.current(); now != bound)
+            {
+                bound = now;
+                depth.follow (processor.state, now == 1 ? "boost depth" : "cut depth");
+            }
+        }
+
+        void paint (Graphics& g) override
+        {
+            sobre::hline (g, 24.0f, 188.0f, 370.0f - 53.0f);
+            sobre::write (g, "Detection", 24.0f, 396.0f - 53.0f, sobre::text (13.0f), sobre::dim, Justification::left);
+        }
+
+        ShaperProcessor& processor;
+        Choice mode;
+        Toggle delta { "Delta" };
+        Dial depth { "Depth" }, sensitivity { "Sensitivity" }, decay { "Decay" }, sharpness { "Sharpness" }, decayLfHf { "Decay LF/HF" };
+        int bound = -1;
     };
-    addAndMakeVisible (presetBox);
 
-    // Le nom d'un preset à enregistrer se tape là où le nom s'affiche, sur le menu lui-même.
-    presetNameEditor.getProperties().set ("box", true);
-    presetNameEditor.setJustificationType (Justification::centredLeft);
-    presetNameEditor.setBorderSize ({ 0, 13, 0, 30 });
-    presetNameEditor.setEditable (true);
-    presetNameEditor.onTextChange = [this]
+    //==============================================================================
+    /** Les réglages de la bande choisie, sous l'écran. */
+    struct Band final : Component
     {
-        if (processor.saveUserPreset (presetNameEditor.getText()).existsAsFile())
-            refreshPresets();
+        Band (ShaperProcessor& p, ShaperDisplay& d) : processor (p), display (d)
+        {
+            power.draw = [this] (Graphics& g, Rectangle<float> r, bool over)
+            {
+                facade::power (g, r.getCentre(), 17.0f, sobre::accent(), isOn(), over);
+            };
+            power.onClick = [this] { setPlain (*processor.state.getParameter (id ("on")), isOn() ? 0.0f : 1.0f); };
+            power.setTip (fr ("Allume ou éteint la bande choisie."));
+
+            const auto arrow = [] (float direction)
+            {
+                return [direction] (Graphics& g, Rectangle<float> r, bool over)
+                {
+                    const auto c = r.getCentre().translated (direction * -1.0f, 0.0f);
+                    Path p;
+                    p.startNewSubPath (c.x - direction * 2.5f, c.y - 5.0f);
+                    p.lineTo (c.x + direction * 2.5f, c.y);
+                    p.lineTo (c.x - direction * 2.5f, c.y + 5.0f);
+                    g.setColour (over ? sobre::ink : sobre::dim);
+                    g.strokePath (p, PathStrokeType (1.7f, PathStrokeType::curved, PathStrokeType::rounded));
+                };
+            };
+            previous.draw = arrow (-1.0f);
+            next.draw = arrow (1.0f);
+            previous.onClick = [this] { display.select ((band + shaper::kNumBands - 1) % shaper::kNumBands); bind(); };
+            next.onClick = [this] { display.select ((band + 1) % shaper::kNumBands); bind(); };
+            previous.setTip (fr ("Bande précédente."));
+            next.setTip (fr ("Bande suivante."));
+
+            shape.setTooltip (fr ("La forme de la bande, ou la pente de la coupe."));
+            listen.setTip (fr ("Listen : fait entendre ce qui change dans la zone de cette bande."));
+            listen.onClick = [this] { display.setListening (listen.getToggleState() ? band : -1); };
+
+            freq.setTip (fr ("Freq : la place de la bande."));
+            sens.setTip (fr ("Sens : plus (au-dessus de 0) ou moins (en dessous) de traitement ici, jusqu'à rien à −18 dB."));
+            q.setTip (fr ("Q : la largeur de la bande ; plus haut, plus étroite."));
+            sens.slider.getProperties().set ("bipolar", true);
+            sens.shown = [] (double v) { return (v > 0.05 ? "+" : "") + String (std::abs (v) < 0.05 ? 0.0 : v, 1) + " dB"; };
+
+            const int x = 213, y = 549;
+            power.setBounds (260 - 19 - x, 622 - 19 - y, 38, 38);
+            previous.setBounds (430 - x, 607 - y, 28, 30);
+            next.setBounds (458 - x, 607 - y, 28, 30);
+            shape.setBounds (506 - x, 607 - y, 132, 30);
+            listen.setBounds (650 - x, 607 - y, 76, 30);
+            for (Component* c : std::initializer_list<Component*> { &power, &previous, &next, &shape, &listen, &freq, &sens, &q })
+                addAndMakeVisible (c);
+        }
+
+        void place()
+        {
+            freq.place (822.0f - 213.0f, 628.0f - 549.0f, 29.0f, 13.5f);
+            sens.place (962.0f - 213.0f, 628.0f - 549.0f, 29.0f, 13.5f);
+            q.place (1102.0f - 213.0f, 628.0f - 549.0f, 29.0f, 13.5f);
+        }
+
+        String id (const char* what) const { return ShaperProcessor::bandId (band, what); }
+        bool isOn() const                  { return processor.state.getRawParameterValue (id ("on"))->load() > 0.5f; }
+
+        void bind()
+        {
+            listen.setToggleState (processor.listenBand.load() == display.getSelected(), dontSendNotification);
+
+            if (const auto on = band >= 0 && isOn(); on != wasOn)
+            {
+                wasOn = on;
+                repaint();
+            }
+
+            if (display.getSelected() == band)
+                return;
+
+            band = display.getSelected();
+            wasOn = isOn();
+            auto& s = processor.state;
+            shapeAttachment.reset();
+            shapeAttachment = fill (shape, s, id ("mode"));
+            freq.follow (s, id ("freq"));
+            sens.release();
+            q.release();
+            const bool cut = ShaperDisplay::isCut (band);
+            if (! cut)
+            {
+                sens.follow (s, id ("sens"));
+                q.follow (s, id ("q"));
+            }
+            sens.setVisible (! cut);
+            q.setVisible (! cut);
+            repaint();
+        }
+
+        void paint (Graphics& g) override
+        {
+            const char* names[shaper::kNumBands] = { "Low cut", "Band 1", "Band 2", "Band 3", "High cut" };
+            if (band >= 0)
+                sobre::write (g, names[band], 290.0f - 213.0f, 628.0f - 549.0f, sobre::text (18.0f), wasOn ? sobre::ink : sobre::low, Justification::left);
+            sobre::box (g, previous.getBounds().getUnion (next.getBounds()).toFloat(), previous.isMouseOver() || next.isMouseOver());
+        }
+
+        ShaperProcessor& processor;
+        ShaperDisplay& display;
+        int band = -1;
+        bool wasOn = false;
+        Pad power, previous, next;
+        ComboBox shape;
+        Toggle listen { "Listen" };
+        Dial freq { "Freq" }, sens { "Sens" }, q { "Q" };
+        std::unique_ptr<ComboAttachment> shapeAttachment;
     };
-    presetNameEditor.onEditorHide = [this] { presetNameEditor.setVisible (false); };
-    addChildComponent (presetNameEditor);
-    refreshPresets();
 
-    addAndMakeVisible (themeButton);
-    for (auto* b : { &cutButton, &boostButton, &deltaButton, &bypassButton })
-        b->getProperties().set ("star", true);   // l'étoile du badge « ACTIVÉ » au lieu du point
-
-    for (const auto& [button, id] : { std::pair { &deltaButton, "delta" }, { &bypassButton, "bypass" } })
+    //==============================================================================
+    /** Ce qui sort, la stéréo, le calcul. */
+    struct Foot final : Component
     {
-        button->setClickingTogglesState (true);
-        buttonAttachments.push_back (std::make_unique<ButtonAttachment> (state, id, *button));
-        addAndMakeVisible (*button);
-    }
+        explicit Foot (ShaperProcessor& p)
+        {
+            auto& s = p.state;
+            const auto field = [&] (Field& f, const char* id, int x, int w, const char* tip)
+            {
+                f.follow (s, id);
+                f.setTip (fr (tip));
+                f.setBounds (x - 213, 22, w, 30);
+                addAndMakeVisible (f);
+            };
+            const auto menu = [&] (ComboBox& box, const char* id, int x, int w, const char* tip)
+            {
+                attachments.push_back (fill (box, s, id));
+                box.setTooltip (fr (tip));
+                box.setBounds (x - 213, 22, w, 30);
+                addAndMakeVisible (box);
+            };
 
-    describe ({ &previousButton }, fr ("Preset précédent."));
-    describe ({ &nextButton }, fr ("Preset suivant."));
-    describe ({ &presetBox }, fr ("Les presets : ceux d'usine par catégorie, puis les vôtres (Documents/Onirique/Shaper/Presets, rangés par sous-dossier)."));
-    describe ({ &saveButton }, fr ("Enregistre les réglages comme preset personnel : tapez son nom à la place du preset affiché, puis Entrée. Échap annule."));
-    describe ({ &deltaButton }, fr ("Delta : la différence entre le son traité et l'original, pour entendre à quoi Shaper réagit. MIX mélange alors l'original et le delta."));
-    describe ({ &bypassButton }, fr ("Bypass doux, pour comparer sans à-coup. Le calcul continue : pour l'économiser, désactivez le plugin dans l'hôte."));
-    describe ({ &cutButton }, fr ("Cut : baisse les transitoires, seulement aux fréquences qui les composent."));
-    describe ({ &boostButton }, fr ("Boost : pousse les transitoires, seulement aux fréquences qui les composent."));
-    describe ({ &depth }, fr ("Depth : la quantité de traitement, cut et boost ayant chacun la sienne. Shaper ne dépend pas du niveau d'entrée : il agit selon ce réglage où qu'il soit dans la chaîne."));
-    describe ({ &sensitivity }, fr ("Sensitivity : plus haut, plus de transitoires détectées ; plus bas, seulement les plus fortes. Pour l'entendre : DELTA, beaucoup de DEPTH, puis ce réglage."));
-    describe ({ &decay }, fr ("Decay : le temps qu'une coupe ou un boost met à revenir. À 0, seul le tout début de la transitoire est touché ; au-dessus, la queue aussi. Sous 5 : le plus naturel."));
-    describe ({ &sharpness }, fr ("Sharpness : la largeur (le q) de chaque coupe ou boost. Bas : plus naturel sur les percussions ; haut : pour les sons harmoniques et larges, comme le piano."));
-    describe ({ &decayLfHf }, fr ("Decay LF/HF : sous 5, les graves reviennent plus lentement que les aigus ; au-dessus, l'inverse ; à 5, pareil partout."));
-    describe ({ &mix }, fr ("Mix : le son d'origine mélangé au son traité. À 100 %, seulement le traité. Glissez vers le haut ou le bas."));
-    describe ({ &output }, fr ("Out : le gain du son traité, pour revenir au niveau de l'original. Glissez vers le haut ou le bas."));
-    describe ({ &stereoBox }, fr ("Mode stéréo : traiter la gauche et la droite, ou le mid et le side."));
-    describe ({ &link }, fr ("Link : à 100 %, la détection se fait sur les deux canaux ensemble et la même réduction s'applique aux deux ; à 0 %, deux instances mono."));
-    describe ({ &balance }, fr ("Bal : la part de traitement de chaque canal. 100/100 : les deux ; 100/0 : seulement la gauche (ou le mid) ; 0/100 : seulement la droite (ou le side)."));
-    describe ({ &windowBox }, fr ("Window : le compromis temps / fréquence. Short : presque pas de résonance, idéal pour les clics, moins bon dans le grave. Long : plus doux, pour les sources riches. Medium : entre les deux."));
-    describe ({ &phaseBox }, fr ("Phase : Linear, plus précis pour les coupes chirurgicales, peut pré-sonner dans le grave ; Minimum, sans pré-écho, souvent plus naturel pour les boosts."));
-    hoverTip.setInterceptsMouseClicks (false, false);
-    hoverTip.setAlwaysOnTop (true);
-    addChildComponent (hoverTip);
+            field (mix, "mix", 265, 68, "Mix : le son d'origine mélangé au son traité. À 100 %, seulement le traité. Glissez vers le haut ou le bas.");
+            field (out, "trim", 376, 74, "Out : le gain du son traité, pour revenir au niveau de l'original. Glissez vers le haut ou le bas.");
+            menu (stereo, "stereo mode", 480, 112, "Mode stéréo : traiter la gauche et la droite, ou le mid et le side.");
+            field (link, "stereo link", 642, 68, "Link : à 100 %, la détection se fait sur les deux canaux ensemble et la même réduction s'applique aux deux ; à 0 %, deux instances mono.");
+            field (balance, "stereo balance", 781, 84, "Balance : la part de traitement de chaque canal. 100/100 : les deux ; 100/0 : seulement la gauche (ou le mid) ; 0/100 : seulement la droite (ou le side).");
+            menu (window, "window length", 949, 98, "Window : le compromis temps / fréquence. Short : presque pas de résonance, idéal pour les clics, moins bon dans le grave. Long : plus doux, pour les sources riches. Medium : entre les deux.");
+            menu (phase, "phase mode", 1106, 108, "Phase : Linear, plus précis pour les coupes chirurgicales, peut pré-sonner dans le grave ; Minimum, sans pré-écho, souvent plus naturel pour les boosts.");
+        }
 
-    setResizable (true, true);
-    setResizeLimits (1220, 640, 2000, 1250);
-    const auto opening = window::openingSize ({}, "ONIRIQUE SHAPER", { 1300, 740 }, { 1220, 640 }, { 2000, 1250 });
-    setSize (opening.x, opening.y);
+        void paint (Graphics& g) override
+        {
+            const auto label = [&] (const char* name, const Component& to)
+            {
+                sobre::write (g, name, (float) to.getX() - 9.0f, 41.5f, sobre::text (12.5f), sobre::dim, Justification::right);
+            };
+            label ("Mix", mix);
+            label ("Out", out);
+            label ("Link", link);
+            label ("Balance", balance);
+            label ("Window", window);
+            label ("Phase", phase);
+            sobre::vline (g, 464.0f - 213.0f, 26.0f, 48.0f);
+            sobre::vline (g, 879.0f - 213.0f, 26.0f, 48.0f);
+        }
+
+        Field mix, out, link, balance;
+        ComboBox stereo, window, phase;
+        std::vector<std::unique_ptr<ComboAttachment>> attachments;
+    };
+
+    Image sigil() { return ImageCache::getFromMemory (BinaryData::sigil_png, BinaryData::sigil_pngSize); }
+}
+
+//==============================================================================
+ShaperEditor::ShaperEditor (ShaperProcessor& p)
+    : AudioProcessorEditor (&p),
+      processor (p),
+      bar (p.presets, p.state, "SHAPER", sigil(), kUnits, kUnits),
+      display (p)
+{
+    setLookAndFeel (&look);
+
+    front.onPaint = [] (Graphics& g)
+    {
+        sobre::vline (g, kColumnX, (float) kBarHeight, (float) kTotalHeight);
+        sobre::hline (g, kColumnX, (float) kUnits, kBandY);
+        sobre::hline (g, kColumnX, (float) kUnits, kFootY);
+    };
+
+    column = std::make_unique<Column> (p);
+    band = std::make_unique<Band> (p, display);
+    foot = std::make_unique<Foot> (p);
+    column->setBounds (0, 53, 212, 737);
+    display.setBounds (213, 53, 1077, 495);
+    band->setBounds (213, 549, 1077, 165);
+    foot->setBounds (213, 715, 1077, 75);
+
+    for (Component* c : std::initializer_list<Component*> { column.get(), &display, band.get(), foot.get() })
+        front.addAndMakeVisible (c);
+
+    addAndMakeVisible (front);
+    static_cast<Column*> (column.get())->place();
+    static_cast<Band*> (band.get())->place();
+    addAndMakeVisible (bar);
+    bar.onThemeChanged = [this] { themeSeen = -1; };
+    jassert (nuit::Bar::heightFor (kUnits) == kBarHeight);
 
     licenseOverlay = std::make_unique<license::Overlay> ("ONIRIQUE SHAPER", processor.license);
     addAndMakeVisible (*licenseOverlay);
-    resized();
+    bar.setLicenceAction ([this] { licenseOverlay->openPage(); });
 
+    constexpr int minWidth = kUnits * 7 / 10, maxWidth = kUnits * 2;
+    const Point<int> smallest { minWidth, minWidth * kTotalHeight / kUnits }, largest { maxWidth, maxWidth * kTotalHeight / kUnits };
+    setResizable (true, true);
+    setResizeLimits (smallest.x, smallest.y, largest.x, largest.y);
+    getConstrainer()->setFixedAspectRatio ((double) kUnits / (double) kTotalHeight);
+
+    const auto opening = window::openingSize ({}, "ONIRIQUE SHAPER", { kUnits, kTotalHeight }, smallest, largest);
+    const auto width = jmax (minWidth, jmin (opening.x, opening.y * kUnits / kTotalHeight));
+    setSize (width, width * kTotalHeight / kUnits);
+
+    timerCallback();
     startTimerHz (30);
 }
 
@@ -199,290 +312,37 @@ ShaperEditor::~ShaperEditor()
     setLookAndFeel (nullptr);
 }
 
-//==============================================================================
 void ShaperEditor::timerCallback()
 {
-    // Le nom du preset chargé, même s'il vient de l'hôte ou d'un fichier.
-    if (! presetNameEditor.isVisible() && presetBox.getText() != processor.getPresetName())
-        presetBox.setText (processor.getPresetName(), dontSendNotification);
+    static_cast<Column*> (column.get())->bind();
+    static_cast<Band*> (band.get())->bind();
 
     // la couleur de l'interface (menu ⋯, ou changée dans une autre fenêtre de Shaper) : tout se redessine
     if (onirique::look::changedSince (themeSeen))
     {
-        if (auto* lf = dynamic_cast<theme::OniriqueLookAndFeel*> (&getLookAndFeel())) { lf->applyColours(); sendLookAndFeelChange(); }
-        daBackdrop = {};
-        std::function<void (Component&)> all = [&all] (Component& k) { k.repaint(); for (auto* ch : k.getChildren()) all (*ch); };
-        all (*this);
+        look.applyColours();
+        sendLookAndFeelChange();
+        facade::repaintAll (*this);
     }
-    updateHoverTip();
-}
-
-void ShaperEditor::describe (std::initializer_list<Component*> components, const String& text)
-{
-    for (auto* c : components)
-        described.push_back ({ c, text });
-}
-
-String ShaperEditor::descriptionAt (Point<int> at) const
-{
-    for (const auto& d : described)
-        if (d.component->isVisible() && d.component->getBoundsInParent().contains (at))
-            return d.text;
-
-    if (display.getBounds().contains (at))
-        return display.descriptionAt (at - display.getPosition());
-
-    return {};
-}
-
-void ShaperEditor::pinDescription (Point<int> at)
-{
-    pinned = true;
-    hoverTip.text = descriptionAt (at);
-    hoverTip.setBounds (getLookAndFeel().getTooltipBounds (hoverTip.text, at, getLocalBounds().reduced (6)));
-    hoverTip.setVisible (hoverTip.text.isNotEmpty());
-    hoverTip.toFront (false);
-}
-
-void ShaperEditor::updateHoverTip()
-{
-    if (pinned)
-        return;
-
-    const auto now = Time::getMillisecondCounter();
-    const auto at = getMouseXYRelative();
-
-    auto* under = Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    const auto here = under != nullptr && (under == this || isParentOf (under))
-                      && ! ModifierKeys::currentModifiers.isAnyMouseButtonDown();
-    const auto over = here ? descriptionAt (at) : String();
-
-    // Quitter le contrôle retire la description, et tout recommence.
-    if (over != restingOn)
-    {
-        restingOn = over;
-        restingAt = at;
-        restingSince = now;
-        hoverTip.setVisible (false);
-        return;
-    }
-
-    if (restingOn.isEmpty() || hoverTip.isVisible())
-        return;
-
-    // Deux secondes immobile sur le même contrôle.
-    if (at.getDistanceFrom (restingAt) > 3)
-    {
-        restingAt = at;
-        restingSince = now;
-        return;
-    }
-
-    if (now - restingSince < 2000)
-        return;
-
-    hoverTip.text = restingOn;
-    hoverTip.setBounds (getLookAndFeel().getTooltipBounds (restingOn, at, getLocalBounds().reduced (6)));
-    hoverTip.setVisible (true);
-    hoverTip.toFront (false);
-    hoverTip.repaint();
-}
-
-//==============================================================================
-void ShaperEditor::refreshPresets()
-{
-    presetList = processor.listPresets();
-    presetBox.clear (dontSendNotification);
-
-    String category;
-    for (size_t i = 0; i < presetList.size(); ++i)
-    {
-        if (presetList[i].category != category)
-        {
-            category = presetList[i].category;
-            presetBox.addSectionHeading (category);
-        }
-        presetBox.addItem (presetList[i].name, (int) i + 1);
-    }
-
-    presetBox.setText (processor.getPresetName(), dontSendNotification);
-}
-
-void ShaperEditor::stepPreset (int direction)
-{
-    if (presetList.empty())
-        return;
-
-    // À partir du preset affiché ; s'il n'est pas dans la liste, depuis le début.
-    int current = -1;
-    for (size_t i = 0; i < presetList.size(); ++i)
-        if (presetList[i].name == processor.getPresetName())
-            current = (int) i;
-
-    const auto count = (int) presetList.size();
-    const auto next = current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
-    processor.loadPreset (presetList[(size_t) next]);
-    presetBox.setText (processor.getPresetName(), dontSendNotification);
-}
-
-void ShaperEditor::beginSaving()
-{
-    presetNameEditor.setBounds (presetBox.getBounds());
-    presetNameEditor.setText (processor.getPresetName(), dontSendNotification);
-    presetNameEditor.setVisible (true);
-    presetNameEditor.toFront (true);
-    presetNameEditor.showEditor();
-    if (auto* editor = presetNameEditor.getCurrentTextEditor())
-        editor->selectAll();
-}
-
-//==============================================================================
-int ShaperEditor::titleRight() const
-{
-    return kTitleLeft
-           + roundToInt (GlyphArrangement::getStringWidth (titleFont (true), "ONIRIQUE")
-                         + GlyphArrangement::getStringWidth (titleFont (true), "SHAPER"))
-           + 12;
-}
-
-void ShaperEditor::paintHeader (Graphics& g, Rectangle<int> header)
-{
-    // La barre de VOCALBOX : nuit presque noire sur le fond, une lueur braise seulement derrière la marque.
-    const auto area = header.toFloat();
-    g.setColour (Colour (0xff120a0c).withAlpha (0.82f));
-    g.fillRect (area);
-    {
-        const auto cx = (float) kTitleLeft + 60.0f, cy = area.getCentreY();
-        ColourGradient glow (onirique::look::emberBlood.withAlpha (0.45f), cx, cy, onirique::look::emberBlood.withAlpha (0.0f), cx + 300.0f, cy, true);
-        g.setGradientFill (glow);
-        g.fillRect (area.withWidth (cx + 300.0f));
-    }
-
-    if (logo.isValid())
-    {
-        const auto width = (float) logo.getWidth() * 0.5f;
-        const auto height = (float) logo.getHeight() * 0.5f;
-        g.drawImage (logo, { 16.0f - (float) kLogoMargin, area.getCentreY() - height * 0.5f, width, height });
-    }
-
-    // ONIRIQUE en blanc, le nom du plugin en braise, comme ONIRIQUE VOCALBOX.
-    const auto nameWidth = GlyphArrangement::getStringWidth (titleFont (true), "ONIRIQUE");
-    g.setColour (Colours::white);
-    g.setFont (titleFont (true));
-    g.drawText ("ONIRIQUE", area.withTrimmedLeft ((float) kTitleLeft).withWidth (nameWidth + 4.0f), Justification::centredLeft, false);
-    g.setColour (ember);
-    g.drawText ("SHAPER", area.withTrimmedLeft ((float) kTitleLeft + nameWidth + 10.0f).withWidth (260.0f), Justification::centredLeft, false);
-
-    g.setColour (line);
-    g.fillRect (0.0f, area.getBottom() - 1.0f, area.getWidth(), 1.0f);
-}
-
-void ShaperEditor::paintSection (Graphics& g, const String& title, int y, int left, int right)
-{
-    g.setColour (theme::haze);
-    g.setFont (capsFont (9.5f));
-    const auto width = roundToInt (GlyphArrangement::getStringWidth (capsFont (9.5f), title)) + 14;
-    g.drawText (title, left, y - 7, width, 14, Justification::centredLeft, false);
-    g.setColour (line);
-    g.fillRect ((float) (left + width), (float) y, (float) (right - left - width), 1.0f);
-}
-
-void ShaperEditor::paint (Graphics& g)
-{
-    if (daBackdrop.getWidth() != getWidth() || daBackdrop.getHeight() != getHeight())
-        daBackdrop = onirique::da::backdrop (getWidth(), getHeight(), (float) getWidth() / 1100.0f);
-    g.drawImageAt (daBackdrop, 0, 0);
-    paintHeader (g, getLocalBounds().removeFromTop (kHeaderHeight));
-
-    const auto column = getLocalBounds().withTop (kHeaderHeight).removeFromLeft (kColumnWidth);
-
-    // La colonne est posée sur le fond : seul un trait la sépare de l'écran.
-    g.setColour (line);
-    g.drawVerticalLine (column.getRight(), (float) column.getY(), (float) column.getBottom());
-
-    paintSection (g, "DETECTION", sensitivity.getY() - 10, column.getX() + 18, column.getRight() - 18);
-
-    // Entre les trois familles du pied, comme sur ResoBox.
-    for (const auto x : { stereoBox.getX() - 11, windowBox.getX() - 11 })
-        g.fillRect ((float) x, (float) stereoBox.getY() + 3.0f, 1.0f, (float) stereoBox.getHeight() - 6.0f);
 }
 
 void ShaperEditor::resized()
 {
-    auto bounds = getLocalBounds();
-    auto header = bounds.removeFromTop (kHeaderHeight);
+    const auto scale = (float) getWidth() / (float) kUnits;
 
-    auto row = header.withTrimmedBottom (6).withSizeKeepingCentre (header.getWidth(), 30).withTrimmedRight (14);
-    themeButton.setBounds (row.removeFromRight (38));
-    row.removeFromRight (8);
-    bypassButton.setBounds (row.removeFromRight (100));
-    row.removeFromRight (8);
-    deltaButton.setBounds (row.removeFromRight (90));
-    row.removeFromRight (8);
+    front.setBounds (0, 0, kUnits, kTotalHeight);
+    front.setTransform (AffineTransform::scale (scale));
+
+    bar.setPillWidth (licenseOverlay != nullptr ? licenseOverlay->pillWidth() : 0);
+    bar.place (scale, getLocalBounds());
 
     if (licenseOverlay != nullptr)
-        licenseOverlay->fit (getLocalBounds(), 1.0f, row.removeFromRight (licenseOverlay->pillWidth()), Justification::centredRight);
-    row.removeFromRight (18);
+        licenseOverlay->fit (getLocalBounds(), scale, bar.getPillArea(), Justification::centredRight);
+}
 
-    saveButton.setBounds (row.removeFromRight (60));
-    row.removeFromRight (8);
-
-    // Le nom prend ce qui reste entre le titre et les boutons.
-    row.removeFromLeft (titleRight() + 62);
-    previousButton.setBounds (row.removeFromLeft (30));
-    row.removeFromLeft (4);
-    nextButton.setBounds (row.removeFromLeft (30));
-    row.removeFromLeft (6);
-    presetBox.setBounds (row);
-    presetNameEditor.setBounds (row);
-
-    // Une colonne : cut / boost, depth en grand, puis deux rangées de deux potards.
-    auto first = bounds.removeFromLeft (kColumnWidth).reduced (14, 16);
-
-    auto mode = first.removeFromTop (30);
-    cutButton.setBounds (mode.removeFromLeft (mode.getWidth() / 2).withTrimmedRight (3));
-    boostButton.setBounds (mode.withTrimmedLeft (3));
-    first.removeFromTop (10);
-
-    const auto small = jlimit (100, 130, (first.getHeight() - 200) / 2);
-
-    auto lower = first.removeFromBottom (small);
-    sharpness.setBounds (lower.removeFromLeft (lower.getWidth() / 2));
-    decayLfHf.setBounds (lower);
-    first.removeFromBottom (8);
-
-    auto upper = first.removeFromBottom (small);
-    sensitivity.setBounds (upper.removeFromLeft (upper.getWidth() / 2));
-    decay.setBounds (upper);
-    first.removeFromBottom (22);
-
-    depth.setBounds (first.withSizeKeepingCentre (jmin (first.getWidth(), 180), jmin (first.getHeight(), 200)));
-
-    // Le pied sous l'écran, rangé comme celui de ResoBox.
-    auto foot = bounds.removeFromBottom (kFootHeight).reduced (14, 0).withTrimmedBottom (12);
-    auto button = [&foot] (Component& c, int width, bool fromRight = false)
-    {
-        const auto area = fromRight ? foot.removeFromRight (width) : foot.removeFromLeft (width);
-        c.setBounds (area.withSizeKeepingCentre (width, 28));
-    };
-
-    // À droite : le calcul.
-    button (phaseBox, 118, true);
-    foot.removeFromRight (8);
-    button (windowBox, 118, true);
-
-    // À gauche : ce qui sort, puis la stéréo.
-    mix.setBounds (foot.removeFromLeft (92));
-    foot.removeFromLeft (12);
-    output.setBounds (foot.removeFromLeft (100));
-    foot.removeFromLeft (22);
-    button (stereoBox, 120);
-    foot.removeFromLeft (12);
-    link.setBounds (foot.removeFromLeft (94));
-    foot.removeFromLeft (12);
-    balance.setBounds (foot.removeFromLeft (90));
-
-    display.setBounds (bounds.reduced (14, 12));
+void ShaperEditor::paint (Graphics& g)
+{
+    sobre::backdrop (g, getLocalBounds().toFloat());
 }
 
 } // namespace onirique

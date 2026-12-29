@@ -25,7 +25,7 @@ namespace
 void pump (onirique::ShaperEditor& editor, int milliseconds)
 {
     juce::Thread::sleep (milliseconds);
-    editor.getDisplay().refreshNow();
+    editor.refreshNow();
 }
 
 /** L'interface, dessinée hors écran, en RVB comme les captures du probe. */
@@ -155,7 +155,7 @@ void restoreDefaults (juce::AudioProcessor& plugin, onirique::ShaperEditor& edit
     for (auto* parameter : plugin.getParameters())
         if (std::abs (parameter->getValue() - parameter->getDefaultValue()) > 1.0e-6f)
             parameter->setValueNotifyingHost (parameter->getDefaultValue());
-    editor.getDisplay().refreshNow();
+    editor.refreshNow();
 }
 
 } // namespace
@@ -185,7 +185,7 @@ int main (int argc, char** argv)
         std::cout << "ERREUR pas d'interface" << std::endl;
         return 1;
     }
-    editor->setSize (1300, 740);
+    editor->setSize (onirique::ShaperEditor::kUnits, onirique::ShaperEditor::kTotalHeight);
     editor->setOpaque (true);
 
     // L'interface au repos, et ce qui bouge tout seul (vumètres, animations) pour ne pas le confondre avec un bouton.

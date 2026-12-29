@@ -3,9 +3,9 @@ cmake_minimum_required(VERSION 3.22)
 # Mac : binaire universel par défaut (-DCMAKE_OSX_ARCHITECTURES=arm64 pour compiler plus vite en dev) et version
 # minimale de macOS. À définir avant project() : après, project() a déjà rempli ces variables et le set() est ignoré.
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "")
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-project(OniriqueShaper VERSION 1.0.2 LANGUAGES C CXX)
+project(OniriqueShaper VERSION 1.1.0 LANGUAGES C CXX)
 
 # Windows : le runtime C++ À L'INTÉRIEUR du plugin (/MT). Sinon le plugin utilise le MSVCP140.dll déjà chargé par le
 # DAW ; s'il est plus ancien que le compilateur (Cubase), le plugin plante au scan et finit sur la liste de blocage.

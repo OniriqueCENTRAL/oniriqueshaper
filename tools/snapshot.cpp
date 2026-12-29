@@ -1,7 +1,7 @@
 // Rend l'interface dans un PNG, sans hôte, avec une boucle de batterie et une nappe qui la traversent,
 // pour regarder un changement d'interface tout droit sorti de la compilation.
 //
-//   shaper_snapshot out.png [largeur hauteur] [--boost] [--closed] [--scale 2] [--tip x y]
+//   shaper_snapshot out.png [largeur hauteur] [--boost] [--band 0..4] [--scale 2]
 //   shaper_snapshot --selftest
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -39,8 +39,8 @@ float sampleAt (int n)
 
 struct Director
 {
-    Director (juce::File destination, int width, int height, bool boost, juce::Point<int> tip, float scaleToUse, bool closed)
-        : file (std::move (destination)), tipAt (tip), scale (scaleToUse)
+    Director (juce::File destination, int width, int height, bool boost, float scaleToUse, int band)
+        : file (std::move (destination)), scale (scaleToUse)
     {
         processor.reset (static_cast<onirique::ShaperProcessor*> (createPluginFilter()));
         processor->setPlayConfigDetails (2, 2, kSr, kBlock);
@@ -64,13 +64,11 @@ struct Director
         set ("band3 q", 1.4f);
         set ("band4 on", 1.0f);
         set ("band4 freq", 14000.0f);
-        processor->state.state.setProperty ("presetName", juce::String::fromUTF8 ("Batterie : démo"), nullptr);
+        processor->state.state.setProperty ("preset", "Punchier drum bus", nullptr);
 
+        processor->selectedBand = band;
         editor.reset (processor->createEditor());
         editor->setSize (width, height);
-
-        if (auto* e = dynamic_cast<onirique::ShaperEditor*> (editor.get()))
-            e->getDisplay().select (closed ? -1 : 1);
     }
 
     void set (const juce::String& id, float value)
@@ -98,15 +96,11 @@ struct Director
         }
 
         if (auto* e = dynamic_cast<onirique::ShaperEditor*> (editor.get()))
-            e->getDisplay().refreshNow();
+            e->refreshNow();
 
         // Prise juste après une frappe claquée, quand l'écran montre le plus.
         if (++ticks < 90 || std::fmod (position / kSr, 0.5) < 0.27 || std::fmod (position / kSr, 0.5) > 0.33)
             return false;
-
-        if (tipAt.x >= 0)
-            if (auto* e = dynamic_cast<onirique::ShaperEditor*> (editor.get()))
-                e->pinDescription (tipAt);
 
         const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, scale);
         file.deleteFile();
@@ -119,7 +113,6 @@ struct Director
     }
 
     juce::File file;
-    juce::Point<int> tipAt;
     float scale = 1.0f;
     std::unique_ptr<onirique::ShaperProcessor> processor;
     std::unique_ptr<juce::AudioProcessorEditor> editor;
@@ -228,20 +221,11 @@ Buffer squashedMix (int n)
     return v;
 }
 
-int presetIndex (const char* name)
-{
-    for (int i = 0; i < (int) std::size (onirique::presets::factory); ++i)
-        if (juce::String::fromUTF8 (onirique::presets::factory[i].name) == juce::String::fromUTF8 (name))
-            return i;
-    return -1;
-}
-
 /** Le son passé par le plugin avec un preset, recalé de sa latence (mono : les deux canaux pareils). */
 Buffer process (onirique::ShaperProcessor& p, const char* preset, const Buffer& in)
 {
-    const int index = presetIndex (preset);
-    jassert (index >= 0);
-    p.loadFactoryPreset (index);
+    jassert (p.presets.isStock (preset));
+    p.presets.load (preset);
     p.prepareToPlay (kSr, kBlock);
     const int latency = p.getLatencySamples();
     const int n = (int) in.size();
@@ -313,7 +297,7 @@ void run (onirique::ShaperProcessor& p, Check&& check)
         auto dirty = clean;
         auto clicks = addClicks (dirty);
         clicks.erase (std::remove_if (clicks.begin(), clicks.end(), [&] (int c) { return c < skip; }), clicks.end());
-        const auto out = process (p, "Voix : bruits de bouche", dirty);
+        const auto out = process (p, "Vocal mouth noise", dirty);
 
         // ce qui reste du bruit : la sortie moins la voix propre, autour de chaque claquement
         Buffer residue ((size_t) n), noiseIn ((size_t) n);
@@ -346,7 +330,7 @@ void run (onirique::ShaperProcessor& p, Check&& check)
         std::vector<int> attacks;
         const auto in = pluck (n, attacks);
         attacks.erase (std::remove_if (attacks.begin(), attacks.end(), [&] (int c) { return c < skip; }), attacks.end());
-        const auto out = process (p, "Instrument : plus d'expression", in);
+        const auto out = process (p, "More expression", in);
         const double attackUp = aroundDb (out, attacks, 0, 480) - aroundDb (in, attacks, 0, 480);
         std::vector<int> tails;
         for (int a : attacks) tails.push_back (a + (int) (0.15 * kSr));
@@ -361,8 +345,8 @@ void run (onirique::ShaperProcessor& p, Check&& check)
         std::vector<int> attacks;
         const auto in = pluck (n, attacks);
         attacks.erase (std::remove_if (attacks.begin(), attacks.end(), [&] (int c) { return c < skip; }), attacks.end());
-        const auto front = process (p, "Mettre en avant", in);
-        const auto back = process (p, "Mettre en arrière", in);
+        const auto front = process (p, "Bring forward", in);
+        const auto back = process (p, "Push back", in);
         const double inAttack = aroundDb (in, attacks, 0, 480);
         const double frontAttack = aroundDb (front, attacks, 0, 480) - inAttack, backAttack = aroundDb (back, attacks, 0, 480) - inAttack;
         const double frontLevel = energyDb (front, skip, n) - energyDb (in, skip, n), backLevel = energyDb (back, skip, n) - energyDb (in, skip, n);
@@ -375,7 +359,7 @@ void run (onirique::ShaperProcessor& p, Check&& check)
     // 4. De la dynamique et du détail dans un mix trop compressé.
     {
         const auto in = squashedMix (n);
-        const auto out = process (p, "Mix trop compressé : rendre la dynamique", in);
+        const auto out = process (p, "Revive a squashed mix", in);
         const double before = crestDb (in), after = crestDb (out);
         std::printf ("      mix ecrase : crete / moyenne %.1f dB -> %.1f dB\n", before, after);
         check (after - before > 1.5, "usage 4 : « Mix trop compresse » rend plus de 1,5 dB de dynamique (crete sur moyenne)");
@@ -404,47 +388,67 @@ int selftest()
     check (unknown.isEmpty(), "les " + juce::String ((int) std::size (onirique::presets::factory))
                                   + " presets d'usine n'utilisent que des parametres existants " + unknown.joinIntoString (", "));
 
-    p->loadFactoryPreset (3);   // Kick : attaque plus nette
-    const auto s = p->readSettings();
-    check (s.boost && std::abs (s.boostDepth - 4.5f) < 0.01f && s.bands[1].mode == 0 && std::abs (s.bands[1].freq - 120.0f) < 0.5f
-           && s.phase == shaper::Phase::minimum && std::abs (s.cutDepth - 5.0f) < 0.01f,
-           "charger un preset d'usine : ses valeurs, et le reste par defaut (" + p->getPresetName() + ")");
+    const auto same = [] (const shaper::Settings& a, const shaper::Settings& b)
+    {
+        return a.boost == b.boost && std::abs (a.boostDepth - b.boostDepth) < 0.01f && std::abs (a.cutDepth - b.cutDepth) < 0.01f
+               && std::abs (a.decayLfHf - b.decayLfHf) < 0.01f && a.bands[1].mode == b.bands[1].mode
+               && std::abs (a.bands[1].freq - b.bands[1].freq) < 0.5f && std::abs (a.bands[3].q - b.bands[3].q) < 0.01f;
+    };
+
+    p->presets.load ("Sharper kick");
+    const auto kick = p->readSettings();
+    check (kick.boost && std::abs (kick.boostDepth - 4.5f) < 0.01f && kick.bands[1].mode == 0 && std::abs (kick.bands[1].freq - 120.0f) < 0.5f
+           && kick.phase == shaper::Phase::minimum && std::abs (kick.cutDepth - 5.0f) < 0.01f,
+           "charger un preset d'usine : ses valeurs, et le reste par defaut (" + p->presets.getCurrentName() + ")");
 
     const auto name = juce::String ("zz test ") + juce::String (juce::Random::getSystemRandom().nextInt (100000));
-    const auto file = p->saveUserPreset (name);
-    check (file.existsAsFile(), "enregistrer un preset : " + file.getFullPathName());
-    p->loadFactoryPreset (0);
-    const bool reopened = p->loadPresetFile (file);
-    const auto back = p->readSettings();
-    check (reopened && back.boost && std::abs (back.boostDepth - 4.5f) < 0.01f && p->getPresetName() == name,
-           "le rouvrir rend les memes reglages");
-    bool listed = false;
-    for (const auto& preset : p->listPresets())
-        listed = listed || preset.name == name;
-    check (listed, "il apparait dans la liste, sous MES PRESETS");
-    file.deleteFile();
+    const auto saved = p->presets.save (name);
+    check (saved == name && p->presets.isUser (name), "enregistrer un preset");
+    p->presets.load ("Default");
+    p->presets.load (name);
+    check (same (p->readSettings(), kick) && p->presets.getCurrentName() == name, "le rouvrir rend les memes reglages");
+    p->presets.remove (name);
 
-    {   // un projet enregistré du temps de BrumeBox garde ses réglages
-        p->loadFactoryPreset (3);
+    {   // un projet garde ses deux cotes A/B
+        p->presets.load ("Sharper kick");
+        p->presets.switchToSlot (1);
+        p->presets.load ("Softer highs");
+        const auto highs = p->readSettings();
+        juce::MemoryBlock project;
+        p->getStateInformation (project);
+        std::unique_ptr<onirique::ShaperProcessor> other (static_cast<onirique::ShaperProcessor*> (createPluginFilter()));
+        other->setStateInformation (project.getData(), (int) project.getSize());
+        const bool b = same (other->readSettings(), highs) && other->presets.getSlot() == 1;
+        other->presets.switchToSlot (0);
+        check (b && same (other->readSettings(), kick) && other->presets.getCurrentName() == "Sharper kick", "un projet rouvert garde ses deux cotes A/B");
+        p->presets.switchToSlot (0);
+    }
+
+    for (const auto* tag : { "Shaper", "BrumeBox" })   // les projets d'avant la banque commune
+    {
+        p->presets.load ("Sharper kick");
         auto xml = p->state.copyState().createXml();
-        xml->setTagName ("BrumeBox");
+        xml->setTagName (tag);
+        xml->removeAttribute ("preset");
+        xml->setAttribute ("presetName", juce::String::fromUTF8 ("Kick : attaque plus nette"));
         juce::MemoryBlock old;
         juce::AudioProcessor::copyXmlToBinary (*xml, old);
-        p->loadFactoryPreset (0);
+        p->presets.load ("Default");
         p->setStateInformation (old.getData(), (int) old.getSize());
-        check (p->readSettings().boost, "un projet BrumeBox s'ouvre avec ses reglages");
+        check (same (p->readSettings(), kick) && p->presets.getCurrentName() == "Sharper kick", juce::String ("un ancien projet ") + tag + " s'ouvre avec ses reglages et son preset");
+    }
+
+    {   // un ancien fichier .preset
+        const auto file = juce::File::createTempFile (".preset");
+        file.replaceWithText ("<SHAPERSTATE presetName=\"essai\"><PARAM id=\"cut depth\" value=\"8.5\"/><PARAM id=\"decay lf/hf\" value=\"6.0\"/></SHAPERSTATE>");
+        const auto snapshot = onirique::ShaperProcessor::readFormerPreset (file);
+        p->presets.restore (snapshot, "essai");
+        const auto v = p->readSettings();
+        check (snapshot.isValid() && std::abs (v.cutDepth - 8.5f) < 0.01f && std::abs (v.decayLfHf - 6.0f) < 0.01f, "un ancien fichier .preset se lit");
+        file.deleteFile();
     }
 
     usages::run (*p, check);
-
-    const juce::File spiff ("/Library/Application Support/oeksound/spiff/Presets/full reset.preset");
-    if (spiff.existsAsFile())
-    {
-        const bool ok = p->loadPresetFile (spiff);
-        const auto v = p->readSettings();
-        check (ok && v.cutDepth < 0.01f && v.bands[1].on && std::abs (v.bands[2].freq - 1000.0f) < 1.0f,
-               "un fichier .preset de spiff s'ouvre (" + p->getPresetName() + ")");
-    }
 
     std::printf (failures == 0 ? "\ntout passe\n" : "\n%d echec(s)\n", failures);
     return failures == 0 ? 0 : 1;
@@ -460,29 +464,27 @@ int main (int argc, char** argv)
 
     if (argc < 2)
     {
-        std::printf ("usage : shaper_snapshot out.png [largeur hauteur] [--boost] [--tip x y]\n");
+        std::printf ("usage : shaper_snapshot out.png [largeur hauteur] [--boost] [--band 0..4] [--scale 2]\n");
         return 1;
     }
 
     const juce::ScopedJuceInitialiser_GUI gui;
 
-    int width = 1260, height = 720;
-    bool boost = false, closed = false;
+    int width = 1290, height = 790, band = 3;
+    bool boost = false;
     float scale = 1.0f;
-    juce::Point<int> tip { -1, -1 };
 
     for (int i = 2; i < argc; ++i)
     {
         const juce::String a (argv[i]);
         if (a == "--boost") boost = true;
-        else if (a == "--closed") closed = true;
+        else if (a == "--band" && i + 1 < argc) band = atoi (argv[++i]);
         else if (a == "--scale" && i + 1 < argc) scale = (float) atof (argv[++i]);
-        else if (a == "--tip" && i + 2 < argc) { tip = { atoi (argv[i + 1]), atoi (argv[i + 2]) }; i += 2; }
         else if (i + 1 < argc && a.containsOnly ("0123456789")) { width = a.getIntValue(); height = atoi (argv[++i]); }
     }
 
     const auto file = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
-    Director director (file, width, height, boost, tip, scale, closed);
+    Director director (file, width, height, boost, scale, band);
     while (! director.tick()) {}
 
     std::printf ("%s\n", file.getFullPathName().toRawUTF8());

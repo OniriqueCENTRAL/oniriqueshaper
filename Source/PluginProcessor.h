@@ -3,10 +3,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
-#include <map>
-
 #include "dsp/ShaperEngine.h"
 #include "License/LicenseGuard.h"
+#include "ui/OniriquePresets.h"
 
 namespace onirique
 {
@@ -52,39 +51,27 @@ public:
     std::atomic<int> listenBand { -1 };
 
     //==============================================================================
-    // Presets : ceux d'usine (Presets.h), et ceux de l'utilisateur, des fichiers .preset dans
-    // Documents/Onirique/Shaper/Presets. Un fichier .preset ouvert à la main peut aussi venir
-    // d'ailleurs : tout fichier XML dont les <PARAM id="..." value="..."/> portent nos identifiants.
-    struct Preset
-    {
-        String category, name;
-        int factoryIndex = -1;   // -1 : un fichier
-        File file;
-    };
+    // Presets : ceux d'usine (Presets.h) et ceux de l'utilisateur, dans la banque commune (OniriquePresets.h).
+    // Jusqu'à la 1.0.5, ceux de l'utilisateur étaient des fichiers .preset dans Documents/Onirique/Shaper/Presets :
+    // ils y restent, et chacun est repris une fois dans la banque. Tout fichier XML dont les
+    // <PARAM id="..." value="..."/> portent nos identifiants convient.
+    static File formerPresetFolder();
+    void importFormerPresets();
 
-    static File userPresetFolder();
-    std::vector<Preset> listPresets() const;
-
-    void loadFactoryPreset (int index);
-    bool loadPresetFile (const File&);
-    void loadPreset (const Preset&);
-
-    /** Enregistre l'état en cours sous ce nom dans le dossier utilisateur. Rend le fichier, ou rien. */
-    File saveUserPreset (const String& name);
-
-    /** Le nom du preset chargé en dernier (gardé avec le projet). */
-    String getPresetName() const { return state.state.getProperty ("presetName", String::fromUTF8 ("Par défaut")).toString(); }
+    /** Un fichier .preset, en réglages pour la banque ; rien si ce n'en est pas un. */
+    static ValueTree readFormerPreset (const File&);
 
     AudioProcessorValueTreeState state;
+    PresetBank presets;
+
+    /** La bande dont la fenêtre montre les réglages. */
+    int selectedBand = 1;
 
     // Licence ONIRIQUE : fiche « brumebox » sur CENTRAL, réservée aux fondateurs.
     license::Guard license { "brumebox" };
 
 private:
     static AudioProcessorValueTreeState::ParameterLayout createLayout();
-
-    /** Chaque paramètre à sa valeur dans `values` (identifiant → valeur réelle), sinon à sa valeur par défaut. */
-    void applyValues (const std::map<String, float>& values, const String& presetName);
 
     shaper::ShaperEngine engine;
 

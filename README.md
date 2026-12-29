@@ -1,4 +1,4 @@
-# Onirique Shaper (prototype)
+# Onirique Shaper
 
 Processeur de transitoires spectral : il ne coupe ou ne pousse que les fréquences qui composent
 les transitoires, et laisse le reste intact. Chaque bin est comparé à sa propre moyenne récente,
@@ -19,7 +19,8 @@ ligne ; la FFT est celle de ResoBox.
 | Licence ONIRIQUE (`brumebox`) | branchée ; fiche CENTRAL « fondateurs seulement », démo et image en ligne |
 | Presets | 32 d'usine, personnels, ouverture de fichiers |
 | Interface | faite (`snapshot.png`), vérifiée sur capture (`shaper_snapshot`) |
-| Version Windows | compile (Visual Studio 2022, x64) ; 1.0.2 publiée sur CENTRAL |
+| Version Mac | VST3, AU et AAX signés et validés par Apple (`tools/signer-mac.sh`) |
+| Version Windows | compile (Visual Studio 2022, x64) ; 1.0.5 publiée sur CENTRAL |
 | Écoute dans un DAW | **pas encore faite** |
 
 Latence : (FFT + fenêtre) / 2, soit 2048 échantillons en fenêtre medium sans oversample à 48 kHz,
@@ -41,31 +42,28 @@ l'effet sans DAW.
 
 ![Shaper](snapshot.png)
 
-- **En-tête** : les presets (< > menu SAVE), la pastille de licence, DELTA, BYPASS, ⋯ (couleur).
-- **La colonne** : CUT / BOOST, DEPTH (celui du mode choisi), puis SENSITIVITY, DECAY, SHARPNESS,
-  DECAY LF/HF.
-- **Le pied**, sous l'écran, rangé comme celui de ResoBox : MIX, OUT (trim) | STEREO, LINK, BAL |
-  WINDOW, PHASE. Resolution et oversample n'ont pas de bouton : ils gardent leur valeur, suivent
-  les presets et l'automation.
-- **L'écran**, dessiné comme l'analyseur d'ONIRIQUE EQ : l'entrée en trait pâle, la sortie en surface
-  rouge (l'écart entre les deux = ce qui est coupé ou poussé), la courbe de sensibilité en rouge lumineux,
-  ses cinq points numérotés (LC, 1, 2, 3, HC), l'échelle en dB à droite et la légende en haut. Un point
-  se glisse ; Cmd (Ctrl) en glissant ou la molette règle sa largeur ; Alt en glissant le fait écouter ;
-  double clic l'éteint. Un clic l'ouvre dans son panneau de verre (celui de l'EQ, bosse au-dessus de SENS) :
-  marche, forme (ou pente), LISTEN, FREQ, SENS, Q, bande précédente / suivante, fermer.
+- **La barre** : les presets et leur navigateur, IN (marche), A/B, Copy, Paste, ⋯ (couleur, licence).
+- **La colonne** : Cut / Boost, Delta, Depth (celui du mode choisi), puis Sensitivity, Decay, Sharpness,
+  Decay LF/HF.
+- **L'écran** : l'entrée en gris, la sortie en surface, ce qui est coupé ou poussé en couleur (échelle de droite), la
+  courbe de sensibilité en blanc (échelle de gauche) et ses cinq points (LC, 1, 2, 3, HC). Un point se glisse ; Cmd (Ctrl)
+  en glissant ou la molette règle sa largeur ; Alt en glissant le fait écouter ; double clic l'éteint.
+- **La bande choisie**, sous l'écran : marche, bande précédente / suivante, forme (ou pente), Listen, Freq, Sens, Q.
+- **Le pied** : Mix, Out | stéréo, Link, Balance | Window, Phase. Resolution et oversample n'ont pas de bouton : ils
+  gardent leur valeur, suivent les presets et l'automation.
 
-Laisser le curseur deux secondes sur un contrôle affiche sa description, en français.
+La fenêtre garde ses proportions et grandit d'un bloc. Laisser le curseur sur un contrôle affiche sa description, en français.
 
 Capture sans hôte : `cmake --build build --target shaper_snapshot`, puis
-`build/shaper_snapshot snapshot.png [largeur hauteur] [--boost] [--closed] [--scale 2] [--tip x y]`.
+`build/shaper_snapshot snapshot.png [largeur hauteur] [--boost] [--band 0..4] [--scale 2]`.
 `build/shaper_snapshot --selftest` vérifie les presets (identifiants, enregistrer puis rouvrir, fichier spiff).
 
 ## Ce qu'il fait (les usages de spiff)
 
-- **Retirer les bruits de bouche** et autres petits bruits : preset « Voix : bruits de bouche ».
-- **Donner de la clarté et de l'expression à un instrument** : « Instrument : plus d'expression ».
-- **Mettre un son en avant ou en arrière sans changer son volume** : « Mettre en avant », « Mettre en arrière ».
-- **Rendre dynamique et détail à un mix trop compressé** : « Mix trop compressé : rendre la dynamique ».
+- **Retirer les bruits de bouche** et autres petits bruits : preset « Vocal mouth noise ».
+- **Donner de la clarté et de l'expression à un instrument** : « More expression ».
+- **Mettre un son en avant ou en arrière sans changer son volume** : « Bring forward », « Push back ».
+- **Rendre dynamique et détail à un mix trop compressé** : « Revive a squashed mix ».
 
 `shaper_snapshot --selftest` mesure les quatre sur le plugin et ses presets, avec des sons fabriqués
 (voix et claquements, corde pincée, mix passé dans un compresseur rapide).
@@ -83,16 +81,15 @@ coupe-bas 50 Hz, coupe-haut 16 kHz, bandes 100 Hz / 430 Hz / 2 kHz +3 dB, phase 
 
 ## Presets
 
-32 presets d'usine ONIRIQUE (`Source/Presets.h`), par catégorie : divers, batterie, voix, basse, guitare,
-synthés et claviers, image, mix, master. Les presets personnels sont des fichiers `.preset` dans
-`Documents/Onirique/Shaper/Presets` (rangés par sous-dossier). Un fichier XML aux
-`<PARAM id="..." value="..."/>` portant nos identifiants (donc aussi un `.preset` de spiff) se lit avec
-`loadPresetFile` ; il n'y a plus de bouton OPEN.
+32 presets d'usine ONIRIQUE (`Source/Presets.h`), rangés par tags : Vocals, Drums, Bass, Guitar, Keys, Stereo, Mix,
+Master. Un projet enregistré avec un ancien nom français retrouve son preset. Les presets personnels se gardent avec Save
+dans le navigateur ; les anciens fichiers `.preset` de `Documents/Onirique/Shaper/Presets` y sont recopiés une fois, sans
+être effacés.
 
 ## Visuels pour CENTRAL
 
 - `visuels/fiche-shaper.png` (et `-boost`) : l'image de la fiche, l'interface au travail, en 2x.
-  `build/shaper_snapshot visuels/fiche-shaper.png 1300 740 --closed --scale 2`
+  `build/shaper_snapshot visuels/fiche-shaper.png 1290 790 --scale 2`
 - La démo interactive : `cmake --build build --target shaper_demo`, puis `build/shaper_demo visuels/demo`
   (base.png + demo.json, format onirique-demo-v1 : le travail d'onirique-probe, fait sur Mac). À rattacher
   par `deploy/attach-demo.mjs` du dépôt ONIRIQUE CENTRAL.
